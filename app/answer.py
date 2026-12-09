@@ -30,8 +30,8 @@ def build_context(hits: list[Hit]) -> str:
     return "\n\n".join(parts)
 
 
-def ask(repo: str, question: str, k: int | None = None) -> dict:
-    hits = search(repo, question, k)
+def ask(repo: str, question: str, k: int | None = None, profile: str | None = None) -> dict:
+    hits = search(repo, question, k, profile)
     if not hits:
         return {"answer": "Nothing indexed for this repo yet.", "sources": []}
 
