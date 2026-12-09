@@ -1,4 +1,7 @@
-"""Split source files into retrieval chunks.
+"""The "ast" chunker: split source files along functions and classes.
+
+This is one of several chunkers; see app/chunkers.py for the others and for how
+a chunker is picked.
 
 Strategy
 --------
@@ -78,13 +81,16 @@ class Chunk:
     end_line: int      # 1-based, inclusive
     content: str
 
-    def embed_text(self) -> str:
+    def embed_text(self, header: bool = True) -> str:
         """Text we embed: a short header gives the model the file and symbol name,
-        which the raw code body often doesn't mention."""
-        header = f"File: {self.path}"
+        which the raw code body often doesn't mention. Profiles ending in
+        `+noheader` turn this off so you can measure what the header is worth."""
+        if not header:
+            return self.content
+        head = f"File: {self.path}"
         if self.symbol:
-            header += f"\nSymbol: {self.symbol} ({self.kind})"
-        return f"{header}\n\n{self.content}"
+            head += f"\nSymbol: {self.symbol} ({self.kind})"
+        return f"{head}\n\n{self.content}"
 
 
 def detect_language(path: Path) -> str | None:

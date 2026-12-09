@@ -7,9 +7,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, embedder
-from .chunker import Chunk, chunk_file, detect_language, is_indexable
-from .db import connect_vector
+from . import config, profiles
+from .chunker import Chunk, detect_language, is_indexable
+from .db import connect_vector, ensure_vector_index
 
 
 def repo_name(url: str) -> str:
@@ -46,54 +46,94 @@ def iter_files(root: Path):
         yield p, rel.as_posix()
 
 
-def ingest_local(root: Path, url: str, sha: str | None = None) -> dict:
-    """Index a directory that's already on disk. Re-indexing replaces the old data."""
-    t0 = time.time()
-    files: list[tuple[str, str | None, str, list[Chunk]]] = []
+def _read_files(root: Path) -> list[tuple[str, str | None, str, bytes]]:
+    out = []
     for p, rel in iter_files(root):
         src = p.read_bytes()
         if b"\x00" in src[:1024]:  # binary
             continue
-        files.append((rel, detect_language(p), hashlib.sha256(src).hexdigest(), chunk_file(rel, src)))
+        out.append((rel, detect_language(p), hashlib.sha256(src).hexdigest(), src))
+    return out
 
-    all_chunks = [c for *_, chunks in files for c in chunks]
+
+def _upsert_repo_and_files(cur, url: str, root: Path, sha: str | None, files) -> tuple[int, dict[str, int]]:
+    """Files are shared by every profile of a repo, so we update them in place
+    instead of deleting the repo (which would wipe the other profiles)."""
+    name = repo_name(url) if "github.com" in url else root.name
+    cur.execute(
+        """INSERT INTO repos (url, name, commit_sha) VALUES (%s, %s, %s)
+           ON CONFLICT (url) DO UPDATE SET commit_sha = EXCLUDED.commit_sha, indexed_at = now()
+           RETURNING id""",
+        (url, name, sha),
+    )
+    repo_id = cur.fetchone()[0]
+    paths = [f[0] for f in files]
+    # Files that disappeared from the repo: their chunks go too (ON DELETE CASCADE).
+    cur.execute("DELETE FROM files WHERE repo_id = %s AND NOT (path = ANY(%s))", (repo_id, paths))
+    file_ids = {}
+    for rel, lang, h, _src in files:
+        cur.execute(
+            """INSERT INTO files (repo_id, path, language, content_hash) VALUES (%s,%s,%s,%s)
+               ON CONFLICT (repo_id, path) DO UPDATE
+                   SET language = EXCLUDED.language, content_hash = EXCLUDED.content_hash
+               RETURNING id""",
+            (repo_id, rel, lang, h),
+        )
+        file_ids[rel] = cur.fetchone()[0]
+    return repo_id, file_ids
+
+
+def ingest_local(root: Path, url: str, sha: str | None = None, profile: str | None = None) -> dict:
+    """Index a directory that's already on disk under one profile.
+    Re-indexing replaces that profile's old data and leaves other profiles alone."""
+    prof = profiles.parse(profile)
+    chunk_fn, emb = prof.chunk_fn(), prof.embedder_obj()
+
+    files = _read_files(root)
+    t0 = time.time()
+    chunked: list[tuple[str, list[Chunk]]] = [(rel, chunk_fn(rel, src, emb)) for rel, _l, _h, src in files]
+    chunk_seconds = time.time() - t0
+
+    all_chunks = [c for _, chunks in chunked for c in chunks]
     if not all_chunks:
         raise RuntimeError("No indexable files found.")
-    vectors = embedder.embed_documents([c.embed_text() for c in all_chunks])
+    t1 = time.time()
+    vectors = emb.embed_documents([c.embed_text(header=prof.header) for c in all_chunks])
+    embed_seconds = time.time() - t1
+    dim = emb.dimension()
 
     with connect_vector() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM repos WHERE url = %s", (url,))  # cascades to files/chunks
+        repo_id, file_ids = _upsert_repo_and_files(cur, url, root, sha, files)
+        cur.execute("DELETE FROM indexes WHERE repo_id = %s AND profile = %s",
+                    (repo_id, prof.name))  # cascades to this profile's chunks
+        avg_chars = round(sum(len(c.content) for c in all_chunks) / len(all_chunks))
         cur.execute(
-            "INSERT INTO repos (url, name, commit_sha) VALUES (%s, %s, %s) RETURNING id",
-            (url, repo_name(url) if "github.com" in url else root.name, sha),
+            """INSERT INTO indexes (repo_id, profile, chunker, embedder, header, dim, files,
+                                    chunks, avg_chars, chunk_seconds, embed_seconds)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (repo_id, prof.name, prof.chunker, prof.embedder, prof.header, dim, len(files),
+             len(all_chunks), avg_chars, chunk_seconds, embed_seconds),
         )
-        repo_id = cur.fetchone()[0]
-
-        vi = 0
-        for rel, lang, h, chunks in files:
-            cur.execute(
-                "INSERT INTO files (repo_id, path, language, content_hash) VALUES (%s,%s,%s,%s) RETURNING id",
-                (repo_id, rel, lang, h),
-            )
-            file_id = cur.fetchone()[0]
-            rows = []
+        rows, vi = [], 0
+        for rel, chunks in chunked:
             for c in chunks:
-                rows.append((repo_id, file_id, c.path, c.symbol, c.kind,
+                rows.append((repo_id, file_ids[rel], prof.name, c.path, c.symbol, c.kind,
                              c.start_line, c.end_line, c.content, vectors[vi]))
                 vi += 1
-            if rows:
-                cur.executemany(
-                    """INSERT INTO chunks (repo_id, file_id, path, symbol, kind, start_line,
-                                           end_line, content, embedding)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    rows,
-                )
+        cur.executemany(
+            """INSERT INTO chunks (repo_id, file_id, profile, path, symbol, kind, start_line,
+                                   end_line, content, embedding)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            rows,
+        )
+        ensure_vector_index(conn, repo_id, prof.name, dim)
         conn.commit()
 
-    return {"repo_id": repo_id, "files": len(files), "chunks": len(all_chunks),
-            "seconds": round(time.time() - t0, 1)}
+    return {"repo_id": repo_id, "profile": prof.name, "files": len(files), "chunks": len(all_chunks),
+            "avg_chars": avg_chars, "chunk_seconds": round(chunk_seconds, 1),
+            "embed_seconds": round(embed_seconds, 1), "seconds": round(time.time() - t0, 1)}
 
 
-def ingest_repo(url: str) -> dict:
+def ingest_repo(url: str, profile: str | None = None) -> dict:
     root, sha = clone_or_pull(url)
-    return ingest_local(root, url, sha) | {"commit": sha[:10]}
+    return ingest_local(root, url, sha, profile) | {"commit": sha[:10]}

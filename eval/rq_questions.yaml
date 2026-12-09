@@ -1,0 +1,75 @@
+# Retrieval test set for https://github.com/rq/rq (ingested as rq__rq).
+#
+# Each question lists the file(s) that answer it; a hit on ANY of them counts.
+# Questions are phrased the way a user would ask, mostly WITHOUT the exact
+# function names, so they test meaning rather than keyword matching.
+# A path ending in "/" matches every file under that directory.
+#
+# Written against rq commit d4cfe67 (Dec 2026). If rq moves code around,
+# re-check the expected paths before trusting the scores.
+repo: rq__rq
+questions:
+  - q: How are failed jobs retried, and how is the delay between retries chosen?
+    expect: [rq/job.py, rq/worker/base.py]
+  - q: What happens when a job raises an exception inside a worker?
+    expect: [rq/worker/base.py]
+  - q: How does the worker enforce a job's timeout and kill jobs that run too long?
+    expect: [rq/timeouts.py, rq/worker/worker_classes.py]
+  - q: Why does the worker fork a separate child process for every job?
+    expect: [rq/worker/worker_classes.py, docs/docs/workers.md]
+  - q: How can I run jobs without forking, for example on Windows?
+    expect: [rq/worker/worker_classes.py, docs/docs/workers.md]
+  - q: How do I schedule a job to run at a specific time in the future?
+    expect: [rq/queue.py, docs/docs/scheduling.md]
+  - q: Which component moves scheduled jobs onto the queue when their time comes?
+    expect: [rq/scheduler.py]
+  - q: When a job depends on another job, when does the dependent job get enqueued?
+    expect: [rq/queue.py, rq/dependency.py, rq/job.py]
+  - q: Where is a job's return value stored after it finishes?
+    expect: [rq/results.py, rq/job.py, docs/docs/results.md]
+  - q: How long are job results kept before they expire, and how do I change that?
+    expect: [rq/job.py, docs/docs/results.md]
+  - q: How do success and failure callbacks get executed?
+    expect: [rq/callbacks.py, rq/job.py]
+  - q: How can I stop a job that is currently running from another process?
+    expect: [rq/command.py, docs/docs/workers.md]
+  - q: How does a worker signal that it is still alive while running a long job?
+    expect: [rq/worker/base.py, rq/executions.py]
+  - q: What happens to jobs whose worker crashed in the middle of running them?
+    expect: [rq/registry.py]
+  - q: Where do failed jobs end up and how do I put them back on the queue?
+    expect: [rq/registry.py, docs/docs/job_registries.md, rq/cli/cli.py]
+  - q: How do I cancel a job?
+    expect: [rq/job.py, docs/docs/jobs.md]
+  - q: How are job arguments serialized, and can I use JSON instead of pickle?
+    expect: [rq/serializers.py]
+  - q: How does the decorator that adds a .delay() method to functions work?
+    expect: [rq/decorators.py]
+  - q: How does a worker decide which of several queues to take the next job from?
+    expect: [rq/worker/worker_classes.py, rq/queue.py, rq/worker/base.py]
+  - q: How do I pause all workers temporarily without stopping them?
+    expect: [rq/suspension.py, rq/cli/cli.py]
+  - q: How can I run a pool of several workers from one command?
+    expect: [rq/worker_pool.py, rq/cli/workers.py]
+  - q: How do I make a job run again several times at fixed intervals after it succeeds?
+    expect: [rq/repeat.py]
+  - q: How do I limit how many jobs of one kind can run at the same time?
+    expect: [rq/rate_limit.py]
+  - q: How do I define jobs that run on a recurring cron schedule?
+    expect: [rq/cron.py, docs/docs/cron.md]
+  - q: What is the intermediate queue used for while a job is being dequeued?
+    expect: [rq/intermediate_queue.py]
+  - q: How do I enqueue many jobs at once efficiently?
+    expect: [rq/queue.py, rq/group.py]
+  - q: How do I get notified over HTTP when a job finishes?
+    expect: [rq/webhook.py]
+  - q: How does a worker shut down gracefully when it receives a termination signal?
+    expect: [rq/worker/base.py, docs/docs/workers.md]
+  - q: How can I run jobs synchronously in tests without starting a worker?
+    expect: [rq/queue.py, docs/docs/testing.md]
+  - q: What command-line options does the worker command accept?
+    expect: [rq/cli/workers.py, docs/docs/workers.md]
+  - q: How do I report job exceptions to Sentry?
+    expect: [docs/patterns/sentry.md, rq/worker/base.py]
+  - q: How do I store custom metadata on a job while it runs?
+    expect: [rq/job.py, docs/docs/jobs.md]
